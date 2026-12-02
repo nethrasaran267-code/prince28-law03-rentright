@@ -1309,13 +1309,15 @@ Both strategies were evaluated using a 400-token chunk limit.
 | Operation | Result | Status |
 |---|---|---|
 | Chunk unit tests | 16 passed | Passed |
-| Structure chunking | 669 chunks, 4 documents | Completed |
-| Fixed chunking | 1,535 chunks, 15 documents | Completed |
-| Chunk statistics | Both strategies across 23 documents | Completed |
+| Initial structure chunk generation | 669 chunks, 4 documents | Completed |
+| Initial fixed chunk generation | 1,535 chunks, 15 documents | Completed |
+| Final chunk statistics | Both strategies across 23 documents | Completed |
 | Chunk histograms | Both strategies | Completed |
 | Structure spot checks | 5 chunks, seed 11 | Completed |
 | Fixed spot checks | 5 chunks, seed 11 | Completed |
 | Alembic migration | `add_chunks` applied | Completed |
+
+The initial generation counts represent earlier runs, while the final statistics cover both strategies across the complete 23-document corpus.
 
 ### 2. Spot-check evaluation
 
@@ -1350,6 +1352,26 @@ I have not assigned a chunk ID because the supplied outputs do not establish one
 
 I compared chunk sizes, histograms, oversized chunks, tiny chunks, duplicate content and document distribution across both strategies.
 
+The final comparison produced the following results:
+
+| Metric | Fixed | Structure |
+|---|---:|---:|
+| Documents | 23 | 23 |
+| Chunks | 1,856 | 2,921 |
+| Parent chunks | 0 | 514 |
+| Tokens in all chunks | 735,151 | 633,477 |
+| Smallest chunk | 65 | 1 |
+| 10th percentile | 397 | 18 |
+| Median | 399 | 242 |
+| 90th percentile | 399 | 395 |
+| Largest chunk | 399 | 910 |
+| Tiny chunks (under 20 tokens) | 0 | 332 |
+| Over the 400-token limit | 0 | 190 |
+| Exact duplicates | 0 | 30 |
+| List chunks | 0 | 69 |
+| Table chunks | 0 | 226 |
+| Text chunks | 1,856 | 2,626 |
+
 The comparison highlighted several areas requiring attention:
 
 - Tiny chunks may lack sufficient standalone legal context.
@@ -1357,6 +1379,9 @@ The comparison highlighted several areas requiring attention:
 - Duplicate content needs to be distinguished from expected parent-child overlap.
 - OCR-corrupted documents can reduce the usefulness of retrieved legal passages.
 - Parent chunks can provide additional context around smaller child chunks.
+- Structure chunking preserves list and table content that fixed-window chunking does not explicitly classify.
+
+The histogram comparison also showed that fixed chunking produces consistently sized chunks, while structure chunking produces a wider distribution of chunk sizes.
 
 These observations will guide further retrieval evaluation.
 
@@ -1365,6 +1390,8 @@ These observations will guide further retrieval evaluation.
 I chose the **structure** strategy for RentRight.
 
 The main reason is that legal information depends heavily on the relationships between headings, sections, subsections, lists and tables. Structure chunking is better suited to preserving these relationships than fixed-window chunking.
+
+The comparison supports this choice numerically. Fixed chunking produced 1,856 chunks with a median of 399 tokens, while structure chunking produced 2,921 child chunks and 514 parent chunks, with a median child size of 242 tokens. Structure chunking also preserved 226 table chunks and 69 list chunks, which is useful for legal documents. Although it produced 332 tiny chunks and 190 chunks above the 400-token limit, I consider its preservation of legal structure more valuable for the initial retrieval pipeline.
 
 The spot checks showed meaningful statutory passages in structure chunks, while fixed chunking sometimes produced incomplete sentence boundaries and included severely OCR-corrupted text.
 
@@ -1386,10 +1413,57 @@ I then generated and applied the `add_chunks` migration.
 
 - Both chunking strategies were implemented and compared.
 - Unit tests passed (16 tests).
-- Chunk generation completed successfully.
-- Statistics, histograms and spot checks were generated.
+- Initial chunk generation runs completed successfully.
+- Final statistics and histograms were generated across 23 documents for both strategies.
+- Ten spot checks were completed using seed 11.
 - The `add_chunks` database migration was applied successfully.
-- Structure chunking was selected as the initial strategy for RentRight.
+- Structure chunking was selected as the initial strategy for RentRight, with a 400-token child chunk limit and parent chunks for additional context.
 - Registration-question retrieval and further chunk-quality validation remain future verification tasks.
+- Live-worker chunk generation remains to be verified.
 
 **Final decision: Use structure chunking with a 400-token child chunk limit and parent chunks for additional legal context.**
+
+<!-- chunks:start -->
+| | fixed | structure |
+|---|---|---|
+| Documents | 23 | 23 |
+| Chunks | 1,856 | 2,921 |
+| Parents (bigger context) | 0 | 514 |
+| Tokens in all chunks | 735,151 | 633,477 |
+| Smallest | 65 | 1 |
+| 10% are below | 397 | 18 |
+| Median | 399 | 242 |
+| 90% are below | 399 | 395 |
+| Largest | 399 | 910 |
+| Tiny (under 20 tokens) | 0 | 332 |
+| Over the limit | 0 | 190 |
+| Exact duplicates | 0 | 30 |
+| Document with most chunks | PART I (43%) | PART I (29%) |
+| of kind `list` | 0 | 69 |
+| of kind `table` | 0 | 226 |
+| of kind `text` | 1,856 | 2,626 |
+
+Chunk limit: 400 tokens. Histogram (tokens: chunks):
+
+```text
+fixed
+       0-49                                0
+      50-99                                3
+    100-199                                6
+    200-299                                9
+    300-399 ############################## 1838
+    400-599                                0
+    600-999                                0
+      1000+                                0
+
+structure
+       0-49 ####################           715
+      50-99 #########                      328
+    100-199 #########                      309
+    200-299 ########                       287
+    300-399 ############################## 1068
+    400-599 ######                         212
+    600-999                                2
+      1000+                                0
+```
+<!-- chunks:end -->
