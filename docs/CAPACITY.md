@@ -3,16 +3,16 @@
 Full corpus target: + portal guides, orders and 50 sample agreements you collect (1,000+ pages)
 
 <!-- generated:start -->
-## Measured on my start corpus (2026-11-25 04:20 UTC)
+## Measured on my start corpus (2026-12-02 06:23 UTC)
 
 | What | Value |
 |---|---|
-| Files | 10 |
-| Size on disk | 7.0 MB |
-| Pages (PDF pages + 1 per 3,000 characters of text/HTML) | 266 |
-| Characters of text | 689,235 |
-| Estimated tokens (characters / 4) | 172,309 |
-| Tokens per page | 649 |
+| Files | 24 |
+| Size on disk | 22.5 MB |
+| Pages (PDF pages + 1 per 3,000 characters of text/HTML) | 1,010 |
+| Characters of text | 2,524,804 |
+| Estimated tokens (characters / 4) | 631,201 |
+| Tokens per page | 625 |
 | PDFs with almost no text (scanned? OCR is Day 7) | 0 |
 | Files not measured (zip, xlsx, unreadable) | 0 |
 
@@ -20,11 +20,11 @@ Full corpus target: + portal guides, orders and 50 sample agreements you collect
 
 | What | How | Value |
 |---|---|---|
-| Scale factor | target / measured | x 3.8 |
-| Tokens | measured tokens x scale | 0.65 M |
-| Raw files | measured MB x scale | 26 MB |
-| Chunks | tokens / 400 x 1.15 overlap | 1,865 |
-| Embedding cost, one time | tokens x 1.15 x $0.15 per 1M | $0.11 = Rs 11 |
+| Scale factor | target / measured | x 1.0 |
+| Tokens | measured tokens x scale | 0.63 M |
+| Raw files | measured MB x scale | 22 MB |
+| Chunks | tokens / 400 x 1.15 overlap | 1,797 |
+| Embedding cost, one time | tokens x 1.15 x $0.15 per 1M | $0.11 = Rs 10 |
 | Vector storage | chunks x 768 numbers x 4 bytes | 6 MB |
 | Text in Postgres | characters x scale x 1.2 | 3 MB |
 

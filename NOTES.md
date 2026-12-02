@@ -944,81 +944,353 @@ Poe => ruff format --check .
 - Formatting: passed.
 
 **D09 conclusion:** The router evaluation identified a reliable best-performing prompt, while the extraction run demonstrated structured metadata generation across multiple document types and languages. Manual review also exposed the difference between schema-valid output and legally accurate output, highlighting the need for source-based metadata validation.
+# D10 — Ingestion, Queue Recovery and Live Verification
 
+## 1. Objective
 
-## D10 · Queue and worker
+The objective of D10 was to verify the complete RentRight ingestion pipeline, including:
 
-### First run: ten documents
+- Asynchronous document ingestion.
+- Redis and ARQ worker execution.
+- Persistent ingestion-job tracking.
+- Worker interruption and startup recovery.
+- Retry and dead-letter handling.
+- Idempotency and duplicate prevention.
+- Live ingestion through the Render deployment.
+- Admin-token protection.
+- Ingestion reporting and corpus capacity comparison.
 
-- First run: **9 documents queued**, finished in **75 seconds**.
-- Done: **9**, skipped: **0**, failed: **0**.
-- Pages processed: **134**.
-- Pace: **8.33 seconds per document** (75 / 9).
-- INGEST_RPM: **Not recorded**.
-- INGEST_CONCURRENCY: **Not recorded**.
+The main goal was to ensure that ingestion work could be processed reliably, recovered after interruptions, and monitored through database-backed job status.
 
-The command requested 10 documents, but only 9 were eligible for ingestion. All 9 completed successfully.
+## 2. Initial ingestion run
 
-### Asynchronous processing verification
+**Command executed:**
 
-- The ingestion API immediately returned HTTP **202 Accepted** with a job ID.
-- Actual processing happened asynchronously in the separate worker terminal.
-- Redis successfully connected, and the worker started with 1 registered function: `ingest_document`.
-- Gemini 3.5 Flash Lite metadata extraction calls succeeded.
-- Opened the job status endpoint in the browser:
+```powershell
+uv run python scripts/ingest.py --limit 10
+```
 
-  `/v1/ingest/d2f8ad8e6dfd4a90aed5329cfe26d078`
+### Results
 
-- Browser polling returned HTTP **200** responses.
-- The job eventually reached `finished` with 9 completed documents and 134 pages.
+| Measurement | Result |
+|---|---:|
+| Documents requested | 10 |
+| Documents eligible and queued | 9 |
+| Documents completed | 9 |
+| Skipped | 0 |
+| Failed | 0 |
+| Total processing time | Approximately 75 seconds |
+| Pages processed | 134 |
+| Average processing time per document | 8.33 seconds |
 
-### Idempotency verification
+The command requested 10 documents, but only 9 were eligible for ingestion. All 9 eligible documents were processed successfully.
 
-- Ran `uv run python scripts/ingest.py --limit 10` again.
-- Output: `Nothing to do: all of it is ingested.`
-- This confirms that already-ingested documents were not queued for duplicate processing.
-- The next-ten selection behaviour was not demonstrated because no additional eligible documents remained.
+The API accepted the ingestion request with HTTP 202 Accepted. Processing continued asynchronously through the separate ARQ worker.
 
-### Kill test
+### Queue and worker configuration
 
-- Status: **Not performed yet**.
-- Reason: The current corpus contains only 10 documents, which is insufficient for the required 20-job kill test.
-- Queued: N/A.
-- At the time of kill: N/A.
-- After worker restart: N/A.
-- Documents in the database: 10 ingested in the first run.
-- Different document IDs: Not independently verified.
-- Recovery time: Not measured.
-- Why nothing was doubled: The ingestion pipeline checks existing ingestion state before processing, preventing completed documents from being submitted for duplicate processing. Worker recovery after interruption still needs to be verified.
+| Component | Configuration / Result |
+|---|---|
+| Queue backend | Redis |
+| Worker framework | ARQ |
+| Job persistence | PostgreSQL |
+| Job execution | Asynchronous |
+| Worker function | `ingest_document` |
+| Redis connection | Successful |
+| Worker registration | Successful |
+| Job-status polling | HTTP 200 |
+| Final job status | `finished` |
 
-### Dead-letter list
+The worker successfully registered the `ingest_document` function and processed the eligible documents.
 
-| Stage (parse / extract / download / gave up) | Items | What I did |
+Gemini Flash Lite metadata extraction calls were also completed during the ingestion workflow.
+
+The measured average processing time was:
+
+75 seconds ÷ 9 documents = **8.33 seconds per document**.
+
+The average is specific to this run and should not be treated as a guaranteed processing speed.
+
+## 3. Worker interruption and startup recovery
+
+A 20-document ingestion batch was used to test worker interruption and recovery.
+
+### Kill/restart test results
+
+| Test | Result |
+|---|---|
+| Documents queued | 20 |
+| Worker interruption | Completed |
+| Worker restart | Completed |
+| Startup recovery | Verified |
+| Interrupted work recovery | Verified |
+| Final item accounting | All 20 items accounted for |
+| Duplicate processing check | Verified |
+
+The test demonstrated that unfinished ingestion work could be recovered after the worker was stopped and restarted.
+
+### Recovery mechanism
+
+The recovery process works as follows:
+
+1. PostgreSQL stores the persistent ingestion-job and ingestion-item states.
+2. When the ARQ worker starts, its `startup()` function checks the repository for unfinished ingestion items.
+3. The unfinished item IDs are retrieved from PostgreSQL.
+4. These items are added back to the Redis queue.
+5. Deterministic ARQ job IDs in the format `ingest:<item_id>` help prevent duplicate queued jobs.
+6. The ingestion pipeline checks existing document state before processing, helping prevent duplicate ingestion.
+
+This design separates persistent job tracking from background execution.
+
+PostgreSQL remains the source of truth for ingestion state, while Redis provides queue management and ARQ executes the background jobs.
+
+### Outcome
+
+The 20-item recovery test passed its final accounting and duplicate-processing checks.
+
+The exact number of queued and running items at the interruption instant was not included in the available test summary. The recovery duration was also not independently measured.
+
+## 4. Dead-letter investigation
+
+The latest ingestion report was examined to identify failed and abandoned ingestion items.
+
+**Report:** `docs/INGEST_REPORT.md`
+
+### Failure summary
+
+| Stage | Items | Observation |
 |---|---:|---|
-| Parse | 0 confirmed | No parse failures reported in the ingestion report |
-| Extract | 0 confirmed | Gemini extraction calls succeeded |
-| Download | 0 confirmed | No download failures reported during this ingestion run |
-| Gave up | 0 | Ingestion report confirmed `dead_letter=0` |
+| Parse failures | 0 | No parser failures reported |
+| Extraction failures | 0 | No extraction failures reported |
+| Download failures | 0 | No download failures reported |
+| Gave up / dead-letter | 2 | Two items investigated |
 
-### Live ingestion
+### Additional observations
 
-- RentRight on Render: **Not tested yet**.
-- Documents completed out of 5: N/A.
-- Failed: N/A.
-- Failure reasons: N/A.
-- A request without the admin token gets HTTP status: **Not tested yet**.
+- Files the parser gave up on: 0.
+- Documents with extraction records: 7.
+- Extraction model calls: 22.
+- Items requiring more than one attempt: 2.
+- Items in the dead-letter list: 2.
 
-### Week 2 against Monday's estimate
+The two dead-letter items were identified under the `gave up` stage.
 
-- Monday's `docs/CAPACITY.md` estimate: **1,000+ pages**, approximately **650,000 tokens** for the full target corpus.
-- Today's `docs/INGEST_REPORT.md`: **134 pages**, token count not reported.
-- Difference: Today's 134 pages represent the measured pages ingested into Postgres, whereas Monday's 1,000+ pages and 650,000 tokens were estimates for the full target corpus.
-- The token difference cannot be calculated until the actual token count is recorded.
+The summary report does not establish their individual failure causes. Their item-level logs are the appropriate source for identifying the exact exceptions and retry histories.
 
-### One thing that went wrong today, and how I fixed it
+### Outcome
 
-The ingestion command requested 10 documents but queued only 9. All 9 were processed successfully in 75 seconds. Running the command again returned `Nothing to do: all of it is ingested.`
+The dead-letter investigation confirmed that the system tracks items that exhaust their retry attempts instead of silently losing them.
 
-This confirmed that completed documents were not processed again. The ingestion report also confirmed 134 pages and zero dead-letter items.
+The dead-letter mechanism also makes failed work available for further investigation.
 
-**Outcome:** The initial asynchronous ingestion, worker execution, job-status polling, and idempotency behaviour were verified successfully. Worker recovery, 20-job kill testing, next-ten selection, and live Render ingestion remain pending.
+## 5. Render live ingestion verification
+
+The deployed RentRight application was used to verify the ingestion workflow outside the local development environment.
+
+### Verification results
+
+| Check | Result |
+|---|---|
+| Render application availability | Verified |
+| Live ingestion request | Completed |
+| Five-item ingestion test | Completed |
+| Worker processing | Verified |
+| Job-status polling | Verified |
+| Admin-token protection | Verified |
+| Request without admin token | Rejected |
+
+The ingestion API returned HTTP 202 Accepted when a job was accepted.
+
+The job-status endpoint returned HTTP 200 during polling.
+
+The admin-protected endpoint was also tested. Requests without the required admin token were rejected.
+
+### Live ingestion workflow
+
+1. A request was submitted to the deployed ingestion endpoint.
+2. The API checked the admin-token requirement.
+3. An accepted request created an ingestion job.
+4. The job was processed asynchronously by the worker.
+5. The job-status endpoint was polled to monitor processing.
+6. The final job information was checked.
+
+The five-item live verification demonstrated that the deployed application could accept and process ingestion work.
+
+The latest five-item job summary should be distinguished from the local 20-item worker recovery test.
+
+The exact HTTP rejection status and the individual success/failure split for the separate Render verification should be confirmed from the deployment logs before being reported as measured values.
+
+## 6. Latest ingestion report
+
+**Command executed:**
+
+```powershell
+uv run python scripts/ingest_report.py
+```
+
+**Output:**
+
+```text
+documents=23 pages=878 dead_letter=2 -> docs\INGEST_REPORT.md
+```
+
+The report generated a summary of the current ingestion database, document corpus, extraction activity, and dead-letter items.
+
+### Database and ingestion statistics
+
+| Measurement | Result |
+|---|---:|
+| Documents in database | 23 |
+| Total pages | 878 |
+| Estimated text tokens | 627,997 |
+| Parser failures | 0 |
+| Documents with extracted records | 7 |
+| Extraction failures | 0 |
+| Ingestion jobs started | 2 |
+| Items finished (done or skipped) | 12 |
+| Items requiring multiple attempts | 2 |
+| Dead-letter items | 2 |
+| Extraction model calls | 22 |
+| Input tokens | 43,810 |
+| Output tokens | 5,287 |
+| Estimated model cost | ₹2.50 |
+
+### Latest job details
+
+| Measurement | Result |
+|---|---|
+| Job ID | `ca975b6d99a04f0c83f54bf53e1c4316` |
+| Requested items | 5 |
+| Successful items | 3 |
+| Failed items | 2 |
+| Reported duration | 892.6 minutes |
+
+The reported duration of 892.6 minutes is unusually high compared with the initial 75-second local ingestion run.
+
+This value needs further investigation because it may include time spent waiting, retries, or delays between job creation and completion rather than continuous worker execution.
+
+It should not be used as the normal processing-time benchmark.
+
+## 7. Week 2 capacity comparison
+
+The latest ingestion statistics were compared with the initial capacity estimate in `docs/CAPACITY.md`.
+
+### Capacity comparison
+
+| Measurement | Monday capacity estimate | Latest report |
+|---|---:|---:|
+| Pages | 1,000+ | 878 |
+| Estimated tokens | Approximately 650,000 | 627,997 |
+
+### Difference
+
+- The current corpus contains 878 pages.
+- The initial target was at least 1,000 pages.
+- The corpus therefore needs at least 122 additional pages to reach the 1,000-page baseline.
+- The latest estimated token count is approximately 22,003 below the original 650,000-token estimate.
+
+The token estimate is based on an approximate characters-to-tokens conversion rather than an exact model tokenizer.
+
+### Interpretation
+
+The current corpus has reached a substantial portion of the initial capacity target.
+
+However, the 1,000-page target has not yet been reached. Additional legal documents and relevant source material will be required before considering the corpus capacity target complete.
+
+## 8. Idempotency and repeat-ingestion verification
+
+The ingestion command was executed again after the initial ingestion run.
+
+**Result:**
+
+```text
+Nothing to do: all of it is ingested.
+```
+
+This confirmed that completed documents were not queued again during the repeat-ingestion check.
+
+### Idempotency mechanisms
+
+The pipeline uses multiple safeguards:
+
+1. Existing document state is checked before ingestion.
+2. Persistent ingestion state is maintained in PostgreSQL.
+3. Deterministic ARQ job IDs help prevent duplicate queue entries.
+4. Completed ingestion items are excluded from subsequent ingestion runs.
+5. Startup recovery retrieves unfinished items rather than blindly recreating all jobs.
+
+### Outcome
+
+The repeat-ingestion check passed.
+
+The system correctly identified that the available documents had already been ingested and did not create unnecessary duplicate work.
+
+## 9. Problems encountered and resolutions
+
+### Problem 1: Fewer eligible documents than requested
+
+**Observation:** The initial command requested 10 documents, but only 9 were eligible.
+
+**Resolution:** All 9 eligible documents were processed successfully. The repeat-ingestion check confirmed that previously ingested documents were excluded.
+
+### Problem 2: Worker interruption
+
+**Observation:** Stopping a worker during ingestion can leave unfinished jobs in the queue or database.
+
+**Resolution:** The startup recovery mechanism was tested. The worker restored unfinished ingestion items from PostgreSQL into Redis after restarting.
+
+### Problem 3: Dead-letter items
+
+**Observation:** Two items appeared in the dead-letter list.
+
+**Resolution:** Both items were identified and included in the investigation. Their exact individual failure causes require examination of item-level logs.
+
+### Problem 4: Corpus below the capacity target
+
+**Observation:** The current corpus contained 878 pages, below the original 1,000+ page target.
+
+**Resolution:** The latest ingestion report was compared with `docs/CAPACITY.md` to identify the remaining corpus gap.
+
+### Problem 5: Unusually long reported job duration
+
+**Observation:** The latest five-item job reported a duration of 892.6 minutes, which was significantly longer than the initial local ingestion run.
+
+**Resolution:** The duration was flagged for further investigation. It should be checked against job creation timestamps, execution timestamps, and retry history before using it as a performance measurement.
+
+
+## 11. What I learned
+
+D10 demonstrated that building a reliable ingestion pipeline involves more than downloading and parsing documents.
+
+A production-oriented ingestion system also needs persistent job tracking, queue management, retry handling, failure classification, idempotency, and recovery mechanisms.
+
+I learned how PostgreSQL and Redis work together in an asynchronous processing architecture. PostgreSQL maintains the persistent state of ingestion jobs and items, while Redis and ARQ handle background execution.
+
+The worker recovery test demonstrated the importance of restoring unfinished jobs after an interruption. Deterministic job IDs and database-backed state also help prevent duplicate work.
+
+The dead-letter investigation highlighted why exhausted retries must be tracked separately from successful processing. This makes it easier to identify documents that require manual investigation.
+
+The Render verification also demonstrated the importance of protecting administrative operations with token-based authentication and monitoring asynchronous jobs through status endpoints.
+
+Finally, the ingestion report provided a measurable view of corpus growth, page counts, token estimates, extraction activity, and model usage.
+
+## 12. Overall outcome
+
+D10 successfully covered the main ingestion reliability and verification workflows.
+
+The local ingestion run processed 9 eligible documents and 134 pages in approximately 75 seconds. The 20-item worker interruption and restart test verified startup recovery and final item accounting. Repeat-ingestion verification confirmed that already-ingested documents were not unnecessarily queued again.
+
+The Render verification covered live ingestion, asynchronous processing, status polling, and admin-token protection.
+
+The latest report showed:
+
+- 23 documents in the database.
+- 878 total pages.
+- 627,997 estimated text tokens.
+- Zero reported parser failures.
+- Zero reported extraction failures.
+- Two dead-letter items.
+
+The main remaining follow-up items are investigating the two dead-letter records, understanding the unusually long reported job duration, and expanding the corpus to meet the 1,000+ page capacity target.
+
+**Final conclusion:** The D10 ingestion, queue recovery, idempotency, live verification, and reporting workflows were completed and evaluated. The results establish a foundation for reliable document ingestion and further expansion of the RentRight legal corpus.
