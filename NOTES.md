@@ -1294,3 +1294,102 @@ The latest report showed:
 The main remaining follow-up items are investigating the two dead-letter records, understanding the unusually long reported job duration, and expanding the corpus to meet the 1,000+ page capacity target.
 
 **Final conclusion:** The D10 ingestion, queue recovery, idempotency, live verification, and reporting workflows were completed and evaluated. The results establish a foundation for reliable document ingestion and further expansion of the RentRight legal corpus.
+
+## D11 · Chunking: two strategies
+
+### 1. Experiment results
+
+I compared two chunking strategies across the available corpus:
+
+- **Fixed chunking:** Divides document text into fixed-size token windows with overlap.
+- **Structure chunking:** Uses document headings, sections, paragraphs, lists and tables to create meaningful chunks while preserving document structure.
+
+Both strategies were evaluated using a 400-token chunk limit.
+
+| Operation | Result | Status |
+|---|---|---|
+| Chunk unit tests | 16 passed | Passed |
+| Structure chunking | 669 chunks, 4 documents | Completed |
+| Fixed chunking | 1,535 chunks, 15 documents | Completed |
+| Chunk statistics | Both strategies across 23 documents | Completed |
+| Chunk histograms | Both strategies | Completed |
+| Structure spot checks | 5 chunks, seed 11 | Completed |
+| Fixed spot checks | 5 chunks, seed 11 | Completed |
+| Alembic migration | `add_chunks` applied | Completed |
+
+### 2. Spot-check evaluation
+
+I inspected five randomly selected chunks from each strategy using seed 11 to evaluate whether each chunk could independently answer a legal question.
+
+| # | Strategy | Document, page | Tokens | Makes sense alone? | Problem |
+|---|---|---|---:|---|---|
+| 1 | Structure | Tamil Nadu Government Gazette Extraordinary, p. 15 | 312 | Yes | Contains multiple amendment clauses and related provisions |
+| 2 | Structure | Tamil Nadu Government Gazette Extraordinary, p. 17 | 85 | Yes | Short amendment passage with limited surrounding context |
+| 3 | Structure | Tamil Nadu Bills, p. 1 | 253 | Partially | Gazette contents page; lists several bills rather than explaining a legal provision |
+| 4 | Structure | Tamil Nadu Government Gazette Extraordinary, p. 97 | 385 | Yes | Contains multiple statutory provisions |
+| 5 | Structure | The Tamil Nadu Apartment Ownership Act, 2022, p. 3 | 408 | Yes | Contains grouped legal definitions |
+| 6 | Fixed | PART I, p. 237 | 398 | Partially | Contains multiple legal forms |
+| 7 | Fixed | ARRANGEMENT OF CLAUSES, p. 13 | 399 | Yes | Contains eviction grounds and an explanation, but may lack complete section context |
+| 8 | Fixed | Tamil Nadu Government Gazette Extraordinary, p. 120 | 394 | Yes | Contains multiple subsections of a statutory provision |
+| 9 | Fixed | Unclear OCR source, p. 24 | 397 | No | Severely corrupted OCR makes the legal text difficult to understand |
+| 10 | Fixed | Unclear OCR source, p. 36 | 399 | Partially | OCR errors and broken formatting affect readability |
+
+### 3. Registration-question verification
+
+My first legal question was:
+
+"Does a tenancy agreement in Tamil Nadu have to be registered?"
+
+The structure and fixed chunks containing the answer were not identified in the supplied random spot checks.
+
+I will verify the relevant registration provision separately and prefer a structure chunk if it preserves the complete provision and its section context.
+
+I have not assigned a chunk ID because the supplied outputs do not establish one.
+
+### 4. Chunk statistics and observations
+
+I compared chunk sizes, histograms, oversized chunks, tiny chunks, duplicate content and document distribution across both strategies.
+
+The comparison highlighted several areas requiring attention:
+
+- Tiny chunks may lack sufficient standalone legal context.
+- Oversized chunks may contain too much information for precise retrieval.
+- Duplicate content needs to be distinguished from expected parent-child overlap.
+- OCR-corrupted documents can reduce the usefulness of retrieved legal passages.
+- Parent chunks can provide additional context around smaller child chunks.
+
+These observations will guide further retrieval evaluation.
+
+### 5. My decision
+
+I chose the **structure** strategy for RentRight.
+
+The main reason is that legal information depends heavily on the relationships between headings, sections, subsections, lists and tables. Structure chunking is better suited to preserving these relationships than fixed-window chunking.
+
+The spot checks showed meaningful statutory passages in structure chunks, while fixed chunking sometimes produced incomplete sentence boundaries and included severely OCR-corrupted text.
+
+I selected a **400-token child chunk limit** because it provides a practical starting balance between retrieval precision and sufficient legal context.
+
+Parent chunks can provide additional surrounding context when required, while smaller child chunks can be used for more targeted retrieval.
+
+This is an initial engineering decision based on the comparison, not a claim that 400 tokens is the optimal size for every legal document.
+
+### 6. One thing that went wrong today, and how I fixed it
+
+The Neon database connection initially failed with a network connection reset and SSL timeout.
+
+The Neon compute was likely suspended. I opened the Neon Console and enabled/woke the database, after which the database connection worked and Alembic connected successfully.
+
+I then generated and applied the `add_chunks` migration.
+
+### 7. Final outcome
+
+- Both chunking strategies were implemented and compared.
+- Unit tests passed (16 tests).
+- Chunk generation completed successfully.
+- Statistics, histograms and spot checks were generated.
+- The `add_chunks` database migration was applied successfully.
+- Structure chunking was selected as the initial strategy for RentRight.
+- Registration-question retrieval and further chunk-quality validation remain future verification tasks.
+
+**Final decision: Use structure chunking with a 400-token child chunk limit and parent chunks for additional legal context.**
